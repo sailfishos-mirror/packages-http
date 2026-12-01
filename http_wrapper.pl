@@ -476,7 +476,8 @@ http_current_request(Request) :-
 %   The direct peer is a trusted proxy if it is not a global address
 %   (see ip_class/2), i.e., it is on the  local host or local network,
 %   or if the hook http:trusted_proxy/1 succeeds.  Otherwise these
-%   headers are ignored, as any client can add them.
+%   headers are ignored, as any client can add them.  Use
+%   debug(http(proxy)) to print a message if headers are ignored.
 %
 %   @bug The =X-forwarded-for=  header  is   problematic.  According  to
 %   [Wikipedia](https://en.wikipedia.org/wiki/X-Forwarded-For),      the
@@ -488,9 +489,14 @@ http_peer(Request, IP) :-
     memberchk(peer(Peer), Request),
     !,
     (   peer_ip(Peer, PeerIP)
-    ->  (   trusted_proxy(PeerIP),
-            forwarded_peer(Request, IP0)
-        ->  IP = IP0
+    ->  (   forwarded_peer(Request, IP0)
+        ->  (   trusted_proxy(PeerIP)
+            ->  IP = IP0
+            ;   debug(http(proxy),
+                      'Ignored forwarded client ~p from untrusted proxy ~p',
+                      [IP0, PeerIP]),
+                ip_name(PeerIP, IP)
+            )
         ;   ip_name(PeerIP, IP)
         )
     ;   forwarded_peer(Request, IP)         % e.g., AF_UNIX connection
