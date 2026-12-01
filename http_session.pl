@@ -71,7 +71,7 @@
 :- use_module(library(option)).
 :- autoload(library(apply), [maplist/2]).
 
-:- predicate_options(http_open_session/2, 2, [renew(boolean)]).
+:- predicate_options(http_open_session/2, 2, [renew(oneof([true,false,keep]))]).
 
 /** <module> HTTP Session management
 
@@ -483,11 +483,21 @@ https_request(Request) :-
 %   Establish a new session.  This is normally used if the create
 %   option is set to =noauto=.  Options:
 %
-%     * renew(+Boolean)
+%     * renew(+Value)
 %     If =true= (default =false=) and the current request is part
 %     of a session, generate a new session-id.  By default, this
 %     predicate returns the current session as obtained with
-%     http_in_session/1.
+%     http_in_session/1.  If `keep`, the new session gets the data
+%     and per-session settings of the current session.  This is
+%     intended to change the session id when the user logs in,
+%     protecting against _session fixation_.  First, the new session
+%     is created, broadcasting http_session(begin(New, Peer)).  Data
+%     already associated with the new session (e.g., by a listener
+%     to this event) is not duplicated.  Next,
+%     http_session(renew(Old, New)) is broadcast, which allows
+%     moving state associated with the old session id. Finally, the
+%     old session is closed as with http_close_session/1, which
+%     broadcasts http_session(end(Old, Peer)).
 %
 %   @see    http_set_session_options/1 to control the =create= option.
 %   @see    http_close_session/1 for closing the session.
@@ -496,21 +506,50 @@ https_request(Request) :-
 
 http_open_session(SessionID, Options) :-
     http_in_session(SessionID0),
-    \+ option(renew(true), Options, false),
+    option(renew(false), Options, false),
     !,
     SessionID = SessionID0.
-http_open_session(SessionID, _Options) :-
+http_open_session(SessionID, Options) :-
     (   in_header_state
     ->  true
     ;   current_output(CGI),
         permission_error(open, http_session, CGI)
     ),
-    (   http_in_session(ActiveSession)
-    ->  http_close_session(ActiveSession, false)
-    ;   true
-    ),
     http_current_request(Request),
-    create_session(Request, _, SessionID).
+    (   http_in_session(ActiveSession)
+    ->  (   option(renew(keep), Options)
+        ->  create_session(Request, _, SessionID),
+            copy_session(ActiveSession, SessionID),
+            broadcast(http_session(renew(ActiveSession, SessionID))),
+            http_close_session(ActiveSession, false),
+            b_setval(http_session_id, SessionID)
+        ;   http_close_session(ActiveSession, false),
+            create_session(Request, _, SessionID)
+        )
+    ;   create_session(Request, _, SessionID)
+    ).
+
+%!  copy_session(+From, +To) is det.
+%
+%   Copy the data and per-session settings of session From to session
+%   To. Data that is already associated with To is not copied.
+
+copy_session(From, To) :-
+    findall(Data,
+            ( http_session_data(Data, From),
+              Data \= '$setting'(_)
+            ),
+            DataList),
+    forall(( member(Data, DataList),
+             \+ ( http_session_data(Data0, To),
+                  Data0 =@= Data
+                )
+           ),
+           http_session_assert(Data, To)),
+    forall(( local_option(_, _, Setting),
+             get_session_option(From, Setting)
+           ),
+           set_session_option(To, Setting)).
 
 
 :- multifile
